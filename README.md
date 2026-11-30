@@ -7,6 +7,20 @@ It combines market data, technical analysis, options analytics, AI-assisted
 research, risk controls, and a multi-agent autopilot that runs entirely in
 paper mode by default.
 
+## Engineering documentation
+
+The project is evolving into a self-contained, India-first quantitative
+research and decision-intelligence platform. These documents are the current
+engineering baseline:
+
+- [India-first market intelligence and MCP roadmap](docs/research/INDIA_MARKET_INTELLIGENCE_AND_MCP_ROADMAP.md)
+- [Advanced India quant intelligence engineering specification](docs/architecture/ADVANCED_INDIA_QUANT_INTELLIGENCE_ENGINEERING_SPEC.md)
+- [Phase 0 repository audit register](docs/audit/PHASE_0_REPOSITORY_AUDIT_REGISTER.md)
+
+The audit register distinguishes confirmed source findings from items that
+still require full-tree inspection and reproducible test evidence. Roadmaps
+are specifications, not proof that a capability has shipped.
+
 ## Demo
 
 - Video: [demo.mp4](demo.mp4)
@@ -70,6 +84,9 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
   `execution_mode=LIVE_ENABLED` and broker credentials are configured.
 - Risk limits are enforced by the backend risk engine.
 - Never commit `.env`, API keys, database files, or local runtime data.
+- Research signals and backtest results do not guarantee future returns.
+- Live trading requires broker-specific and current Indian regulatory review,
+  correct data entitlements, operational safeguards and explicit enablement.
 
 ## UI overview
 
@@ -93,6 +110,11 @@ enabling live or paid usage.
 - NSE public endpoints - Indian options (may be access-limited)
 - Ollama / LM Studio / llama.cpp - local LLM runtimes
 - OpenAI-compatible providers - optional cloud/local LLM endpoints
+
+The engineering direction is to keep StockOS's runtime, interfaces, domain
+logic and tests self-contained. External projects may be studied as references,
+but no third-party source is copied into StockOS. Any retained dependency or
+data source requires explicit licence, security and usage-rights review.
 
 ## License
 
