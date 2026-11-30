@@ -339,17 +339,41 @@ async def riskgate_agent(
             gated.append(entry)
             continue
 
-        stop = entry_price * (Decimal("1") + (Decimal(str(config.stop_loss_pct)) / Decimal("100")))
-        sizing = RiskEngine.calculate_position_size(
-            Decimal(str(settings.max_order_risk_rupees)),
-            entry_price,
-            stop,
-        )
+        if p.side != "BUY":
+            entry["allowed"] = False
+            entry["reason"] = f"unsupported new-entry side: {p.side}"
+            gated.append(entry)
+            continue
+
+        try:
+            # Treat configured stop-loss percentage as a distance. Its sign
+            # must never reverse the protective stop direction.
+            stop = RiskEngine.calculate_stop_price(
+                entry_price=entry_price,
+                side="BUY",
+                stop_loss_pct=Decimal(str(config.stop_loss_pct)),
+            )
+            sizing = RiskEngine.calculate_position_size(
+                risk_per_trade_rupees=Decimal(str(settings.max_order_risk_rupees)),
+                entry_price=entry_price,
+                stop_loss_price=stop,
+                side="BUY",
+                quantity_step=Decimal("1"),
+            )
+        except (ValueError, ArithmeticError) as exc:
+            entry["allowed"] = False
+            entry["reason"] = f"risk calculation failed: {exc}"
+            gated.append(entry)
+            continue
+
         qty_cap = int(sizing["quantity"])
         qty = min(max(int(config.entry_qty), 0), max(qty_cap, 0))
         if qty <= 0:
             entry["allowed"] = False
-            entry["reason"] = f"risk sizing yields zero quantity ({sizing.get('reason') or 'cap reached'})"
+            entry["reason"] = (
+                "risk sizing yields zero quantity "
+                f"({sizing.get('reason') or 'risk budget/cap reached'})"
+            )
             gated.append(entry)
             continue
 
@@ -359,9 +383,13 @@ async def riskgate_agent(
             quantity=Decimal(qty),
             entry_price=entry_price,
             stop_loss_price=stop,
+            max_risk_rupees=Decimal(str(settings.max_order_risk_rupees)),
+            quantity_step=Decimal("1"),
         )
         entry["qty"] = qty
         entry["price_ref"] = float(entry_price)
+        entry["stop_loss_price"] = float(stop)
+        entry["risk_rupees"] = float(Decimal(qty) * sizing["risk_per_unit"])
         entry["allowed"] = bool(ok)
         entry["reason"] = p.reason if ok else (reason or "risk check failed")
         gated.append(entry)
