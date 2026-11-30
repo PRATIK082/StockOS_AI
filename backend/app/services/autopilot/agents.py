@@ -152,7 +152,10 @@ async def sentinel_agent(user_id: str, config: Any) -> dict[str, Any]:
         )
 
         action, reason = "HOLD", "within plan"
-        if pnl_pct <= config.stop_loss_pct:
+        # This monitor protects long paper positions. Treat the configured
+        # stop percentage as a distance so either sign means the same thing.
+        effective_stop_loss_pct = -abs(float(config.stop_loss_pct))
+        if pnl_pct <= effective_stop_loss_pct:
             action, reason = "SELL", "stop_loss"
         elif pnl_pct >= config.take_profit_pct:
             action, reason = "SELL", "take_profit"
@@ -176,7 +179,7 @@ async def sentinel_agent(user_id: str, config: Any) -> dict[str, Any]:
                     symbol=pos.symbol,
                     side="SELL",
                     action=reason,
-                    reason=f"{reason}: pnl {pnl_pct:.2f}% (stop {config.stop_loss_pct}%, target {config.take_profit_pct}%)",
+                    reason=f"{reason}: pnl {pnl_pct:.2f}% (stop {effective_stop_loss_pct}%, target {config.take_profit_pct}%)",
                     qty=int(qty),
                     price_ref=last,
                     detail=row,
