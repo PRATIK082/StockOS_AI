@@ -489,3 +489,72 @@ def test_run_playbook_autopilot_with_user(client, auth_headers, monkeypatch):
     assert "error" not in out, out
     assert out["type"] == "autopilot"
     assert out["node_phases"][0] == "sentinel"
+
+@pytest.mark.parametrize("stop_pct", [-3.0, 3.0])
+def test_riskgate_buy_stop_is_below_entry_for_either_config_sign(monkeypatch, stop_pct):
+    from decimal import Decimal
+
+    from app.brokers.paper import PaperBroker
+    from app.core.config import get_settings
+    from app.services.autopilot.agents import Proposal, riskgate_agent
+    from app.services.autopilot.config import AutopilotConfig
+
+    async def fake_positions(self):
+        return []
+
+    async def fake_quote(self, symbol):
+        from app.brokers.interface import BrokerQuote
+        from datetime import datetime
+        return BrokerQuote(
+            symbol=symbol, exchange="NSE", last_price=Decimal("1500"),
+            bid=Decimal("1499"), ask=Decimal("1501"), volume=10000,
+            open=Decimal("1490"), high=Decimal("1510"), low=Decimal("1480"),
+            close=Decimal("1495"), timestamp=datetime.now(),
+        )
+
+    monkeypatch.setattr(PaperBroker, "positions", fake_positions)
+    monkeypatch.setattr(PaperBroker, "quote", fake_quote)
+    settings = get_settings()
+    settings.max_order_risk_rupees = 2000.0
+
+    out = __import__("asyncio").run(
+        riskgate_agent(
+            "u-risk-stop",
+            AutopilotConfig(entry_qty=2, stop_loss_pct=stop_pct),
+            [Proposal(symbol="NSE:TEST", side="BUY", action="entry", reason="test")],
+        )
+    )
+    assert len(out["approved"]) == 1
+    approved = out["approved"][0]
+    assert approved["stop_loss_price"] == pytest.approx(1455.0)
+    assert approved["stop_loss_price"] < approved["price_ref"]
+    assert approved["risk_rupees"] == pytest.approx(90.0)
+
+
+@pytest.mark.parametrize("stop_pct", [-3.0, 3.0])
+def test_sentinel_long_stop_threshold_is_sign_independent(monkeypatch, stop_pct):
+    from app.brokers.paper import PaperBroker
+    from app.services.autopilot.agents import sentinel_agent
+    from app.services.autopilot.config import AutopilotConfig
+    from app.services.data.service import MarketDataService
+
+    async def fake_positions(self):
+        return [_position("NSE:STOP", 1, 100)]
+
+    async def fake_quote(self, symbol, *args, **kwargs):
+        return {"price": 96.0, "last_price": 96.0}
+
+    async def fake_history(self, symbol, *args, **kwargs):
+        return _rising_history()
+
+    monkeypatch.setattr(PaperBroker, "positions", fake_positions)
+    monkeypatch.setattr(MarketDataService, "get_quote", fake_quote)
+    monkeypatch.setattr(MarketDataService, "get_history_auto", fake_history)
+
+    config = AutopilotConfig(
+        stop_loss_pct=stop_pct, take_profit_pct=20.0,
+        trail_enabled=False,
+    )
+    out = __import__("asyncio").run(sentinel_agent("u-stop-sentinel", config))
+    assert out["monitored"][0]["action"] == "SELL"
+    assert out["monitored"][0]["reason"] == "stop_loss"
