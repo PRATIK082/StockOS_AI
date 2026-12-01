@@ -21,3 +21,10 @@ from app.db.models.calendar import MarketHoliday  # noqa: F401
 from app.db.models.autopilot import AutopilotRun, AutopilotRunNode  # noqa: F401
 from app.db.models.master_contract import MasterContract  # noqa: F401
 from app.db.models.telegram import TelegramConfig  # noqa: F401
+
+from app.db.models.risk import (  # noqa: F401
+    RiskAccountState,
+    RiskDailyState,
+    RiskLedgerEntry,
+    RiskReservation,
+)
