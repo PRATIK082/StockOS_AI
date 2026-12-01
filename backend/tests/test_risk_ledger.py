@@ -19,7 +19,7 @@ async def db_session():
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session:
         async with session.begin():
-            session.add(User(email="ledger@example.test", username="ledger-test", hashed_password="not-a-real-password"))
+            session.add(User(id="user-id", email="ledger@example.test", username="ledger-test", hashed_password="not-a-real-password"))
         await session.commit()
         yield session
     await engine.dispose()
@@ -40,7 +40,6 @@ async def test_reservation_is_idempotent_and_release_is_repeat_safe(db_session):
         assert await ledger.release_reservation(user_id="user-id", broker="paper", account_ref="paper-1", intent_id="intent-1")
         assert await ledger.release_reservation(user_id="user-id", broker="paper", account_ref="paper-1", intent_id="intent-1")
     async with db_session.begin():
-        state = await db_session.get(RiskAccountState, ( ))
         snapshot = await ledger.snapshot(user_id="user-id", broker="paper", account_ref="paper-1", trade_date=day)
         assert snapshot["reserved_risk"] == Decimal("0.0000")
 
