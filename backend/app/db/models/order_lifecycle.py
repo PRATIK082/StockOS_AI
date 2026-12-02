@@ -1,7 +1,7 @@
 """Durable order intent and append-only lifecycle event models."""
 from __future__ import annotations
-from sqlalchemy import ForeignKey, Index, Numeric, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from datetime import datetime\nfrom decimal import Decimal\nfrom sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import CoreModel
 
 class OrderIntent(CoreModel):
@@ -19,13 +19,13 @@ class OrderIntent(CoreModel):
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     symbol: Mapped[str] = mapped_column(String(32), nullable=False)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
-    quantity: Mapped[object] = mapped_column(Numeric(20, 6), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
     order_type: Mapped[str] = mapped_column(String(16), nullable=False)
-    limit_price: Mapped[object | None] = mapped_column(Numeric(20, 6), nullable=True)
+    limit_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 6), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="CREATED")
     broker_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     risk_reservation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    submitted_at: Mapped[object | None] = mapped_column(nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     reconciliation_required: Mapped[bool] = mapped_column(default=False, nullable=False)
 
