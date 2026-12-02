@@ -28,3 +28,5 @@ from app.db.models.risk import (  # noqa: F401
     RiskLedgerEntry,
     RiskReservation,
 )
+
+from app.db.models.order_lifecycle import OrderIntent, OrderLifecycleEvent  # noqa: F401
