@@ -30,3 +30,8 @@ from app.db.models.risk import (  # noqa: F401
 )
 
 from app.db.models.order_lifecycle import OrderIntent, OrderLifecycleEvent  # noqa: F401
+
+from app.db.models.execution_reconciliation import (  # noqa: F401
+    BrokerExecutionTrade,
+    BrokerReconciliationReport,
+)
