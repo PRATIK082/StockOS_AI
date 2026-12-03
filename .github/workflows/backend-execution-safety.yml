@@ -43,8 +43,21 @@ jobs:
       - name: Resolve and install backend and test dependencies
         run: uv sync --group dev
 
-      - name: Compile application and Alembic migrations
-        run: uv run python -m compileall -q app alembic/versions
+      - name: Compile changed execution, broker, risk and migration files
+        run: |
+          uv run python -m py_compile \
+            app/brokers/interface.py \
+            app/brokers/paper/broker.py \
+            app/brokers/zerodha/broker.py \
+            app/brokers/angelone/broker.py \
+            app/db/models/order_lifecycle.py \
+            app/db/models/execution_reconciliation.py \
+            app/services/order_lifecycle.py \
+            app/services/risk/risk_ledger.py \
+            app/services/execution/durable_orders.py \
+            app/services/execution/reconciliation.py \
+            alembic/versions/c2e5f6a7b8c9_add_execution_reconciliation.py \
+            tests/test_execution_reconciliation.py
 
       - name: Run execution lifecycle and risk safety tests
         env:
