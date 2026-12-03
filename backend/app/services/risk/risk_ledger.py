@@ -234,9 +234,13 @@ class RiskLedgerService:
             RiskAccountState.account_ref == acct,
         ).with_for_update())
         if account is None:
-            _, _, _, account, _ = await self._ensure(
-                user, br, acct, day, Decimal("5000")
+            account = RiskAccountState(
+                user_id=user, broker=br, account_ref=acct,
+                currency="INR", reserved_risk=ZERO,
+                halted=True, halt_reason=None, version=0,
             )
+            self.session.add(account)
+            await self.session.flush()
         account.halted = True
         account.halt_reason = str(reason or "Risk halt")[:2000]
         account.version += 1
