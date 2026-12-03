@@ -284,3 +284,46 @@ async def test_paper_order_book_survives_new_adapter_instance_and_deduplicates_c
     # Account scope is isolated even inside the same paper DB file.
     other_account = PaperBroker(user_id="user-b", account_ref="paper-b")
     assert await other_account.positions() == []
+
+
+def test_broker_adapters_satisfy_extended_abstract_contract():
+    import inspect
+    from app.brokers.paper.broker import PaperBroker
+    from app.brokers.zerodha.broker import ZerodhaBroker
+    from app.brokers.angelone.broker import AngelOneBroker
+
+    assert not inspect.isabstract(PaperBroker)
+    assert not inspect.isabstract(ZerodhaBroker)
+    assert not inspect.isabstract(AngelOneBroker)
+
+
+@pytest.mark.asyncio
+async def test_orphaned_paper_claim_recovers_as_unknown_without_second_fill(tmp_path, monkeypatch):
+    import app.brokers.paper.broker as paper_module
+    from app.brokers.paper.broker import PaperBroker
+
+    monkeypatch.setattr(paper_module, "PAPER_BROKER_DB_PATH", tmp_path / "claims.sqlite")
+    paper_module._init_db()
+    first = PaperBroker(user_id="claim-user", account_ref="paper-claim")
+    payload = first._order_request_payload(
+        symbol="NSE:TCS", side=BrokerSide.BUY, product=ProductType.CNC,
+        order_type=OrderType.MARKET, quantity=Decimal("1"),
+        price=None, stop_loss=None, target=None,
+    )
+    # Simulate a crash immediately after the durable client ID was claimed.
+    assert first._claim_client_order("orphan-client-id", payload) is None
+
+    restarted = PaperBroker(user_id="claim-user", account_ref="paper-claim")
+    snapshot = await restarted.orders()
+    assert len(snapshot.orders) == 1
+    assert snapshot.orders[0].status == "unknown"
+    assert snapshot.orders[0].local_order_id == "orphan-client-id"
+
+    replay = await restarted.place_order(
+        symbol="NSE:TCS", side=BrokerSide.BUY, product=ProductType.CNC,
+        order_type=OrderType.MARKET, quantity=Decimal("1"),
+        client_order_id="orphan-client-id",
+    )
+    assert replay.status == "unknown"
+    assert await restarted.trades() == BrokerTrades(trades=[], has_more=False, next_cursor=None)
+    assert await restarted.positions() == []
