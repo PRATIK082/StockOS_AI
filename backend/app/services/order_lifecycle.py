@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from uuid import uuid4
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -84,7 +85,7 @@ class OrderLifecycleService:
             user_id=user_id, broker=request["broker"], account_ref=request["account_ref"],
             idempotency_key=idempotency_key, request_hash=digest, symbol=request["symbol"],
             side=side, quantity=qty, order_type=order_type, limit_price=price,
-            status="CREATED",
+            status="CREATED", client_order_id=uuid4().hex,
         )
         self.session.add(row)
         await self.session.flush()
