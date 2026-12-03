@@ -23,10 +23,12 @@ Convention used throughout:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sqlite3
 import threading
+from uuid import uuid4
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -43,6 +45,8 @@ from app.brokers.interface import (
     BrokerPosition,
     BrokerSide,
     BrokerOrders,
+    BrokerTrade,
+    BrokerTrades,
     ProductType,
     OrderType,
 )
@@ -54,7 +58,9 @@ from sqlalchemy import Table, Column, Integer, String, DateTime, MetaData, Text,
 # PaperBroker configuration (in-memory, process-local)
 # ------------------------------------------------------------------------- #
 
-PAPER_BROKER_DB_PATH = Path(__file__).parent / "paper_broker_audit.db"
+PAPER_BROKER_DB_PATH = Path(
+    os.getenv("STOCKOS_PAPER_BROKER_DB_PATH", str(Path.cwd() / ".stockos" / "paper_broker.db"))
+).expanduser()
 """SQLite file used by PaperBroker for audit history and state."""
 
 # ------------------------------------------------------------------------- #
@@ -91,8 +97,9 @@ paper_audit = Table(
 
 # Create the DB + tables on first import
 def _init_db() -> None:
-    """Create the SQLite DB and audit table if they don't exist."""
-    with sqlite3.connect(str(PAPER_BROKER_DB_PATH)) as conn:
+    """Create the durable SQLite paper order book and audit tables."""
+    PAPER_BROKER_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS paper_order_audit (
@@ -119,10 +126,54 @@ def _init_db() -> None:
             )
             """
         )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS paper_order_book (
+                user_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                client_order_id TEXT NOT NULL,
+                broker_order_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, account_ref, client_order_id),
+                UNIQUE (user_id, account_ref, broker_order_id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS paper_trade_book (
+                user_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                trade_id TEXT NOT NULL,
+                broker_order_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (user_id, account_ref, trade_id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS paper_client_order_claims (
+                user_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                client_order_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, account_ref, client_order_id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS paper_position_book (
+                user_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (user_id, account_ref, symbol)
+            )
+        """)
         conn.commit()
 
 
-_init_db()  # idempotent - ensures audit table exists
+_init_db()  # durable paper order book survives process restarts
 
 
 # ------------------------------------------------------------------------- #
@@ -161,7 +212,14 @@ class PaperBroker(BrokerBase):
     def __init__(self, **kwargs: Any) -> None:
         """Accept optional session/user_id for API compatibility."""
         self._session = kwargs.get("session")
-        self._user_id = kwargs.get("user_id")
+        self._user_id = str(kwargs.get("user_id") or "__local__")
+        self._account_ref = str(kwargs.get("account_ref") or "paper-default")
+        # Account-scoped instance state; never share positions between users.
+        self._order_index = {}
+        self._position_index = {}
+        self._trade_index = {}
+        self._daily_gross_pnl = Decimal("0.00")
+        self._load_persisted_state()
         self._analyzer_mode = bool(kwargs.get("analyzer_mode", False))
         self._allow_duplicate_orders = False
         try:
@@ -198,6 +256,198 @@ class PaperBroker(BrokerBase):
             enabled = not self.analyzer_mode
         self.analyzer_mode = bool(enabled)
         return self.analyzer_mode
+
+    # ------------------------------------------------------------------
+    # Durable paper broker order book
+    # ------------------------------------------------------------------
+    def _load_persisted_state(self) -> None:
+        _init_db()
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
+            order_rows = conn.execute(
+                "SELECT broker_order_id, payload_json FROM paper_order_book WHERE user_id=? AND account_ref=?",
+                (self._user_id, self._account_ref),
+            ).fetchall()
+            trade_rows = conn.execute(
+                "SELECT payload_json FROM paper_trade_book WHERE user_id=? AND account_ref=?",
+                (self._user_id, self._account_ref),
+            ).fetchall()
+            position_rows = conn.execute(
+                "SELECT symbol, payload_json FROM paper_position_book WHERE user_id=? AND account_ref=?",
+                (self._user_id, self._account_ref),
+            ).fetchall()
+            claim_rows = conn.execute(
+                """SELECT client_order_id, request_json FROM paper_client_order_claims
+                   WHERE user_id=? AND account_ref=? AND status='IN_PROGRESS'""",
+                (self._user_id, self._account_ref),
+            ).fetchall()
+        self._order_index = {
+            broker_id: BrokerOrderResult.model_validate(json.loads(payload))
+            for broker_id, payload in order_rows
+        }
+        self._trade_index = {
+            item.trade_id: item
+            for item in (BrokerTrade.model_validate(json.loads(row[0])) for row in trade_rows)
+        }
+        self._position_index = {}
+        for symbol, payload in position_rows:
+            item = json.loads(payload)
+            self._position_index[symbol] = {
+                "quantity": Decimal(item["quantity"]),
+                "avg_price": Decimal(item["avg_price"]),
+                "realised_pnl": Decimal(item.get("realised_pnl", "0")),
+            }
+        completed_clients = {order.local_order_id for order in self._order_index.values()}
+        for client_id, request_json in claim_rows:
+            if client_id in completed_clients:
+                continue
+            request = json.loads(request_json)
+            self._order_index[f"paper-unknown-{client_id}"] = BrokerOrderResult(
+                order_id=f"paper-unknown-{client_id}",
+                local_order_id=client_id,
+                status="unknown",
+                symbol=request["symbol"], exchange=request["symbol"].split(":")[0],
+                side=request["side"], product=request["product"],
+                order_type=request["order_type"], quantity=Decimal(request["quantity"]),
+                price=Decimal(request["price"]) if request.get("price") else None,
+                error_message="Paper order dispatch was interrupted; reconciliation required",
+            )
+
+    def _order_request_payload(self, *, symbol, side, product, order_type, quantity,
+                               price, stop_loss, target) -> dict:
+        return {
+            "symbol": str(symbol).upper(), "side": str(side).upper(),
+            "product": str(product).upper(), "order_type": str(order_type).upper(),
+            "quantity": str(Decimal(str(quantity))),
+            "price": str(price) if price is not None else None,
+            "stop_loss": str(stop_loss) if stop_loss is not None else None,
+            "target": str(target) if target is not None else None,
+        }
+
+    def _claim_client_order(self, client_order_id: str, request: dict) -> Optional[BrokerOrderResult]:
+        """Atomically claim a client ID across processes before simulated side effects."""
+        payload_json = json.dumps(request, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        now = datetime.utcnow().isoformat()
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15, isolation_level=None) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT request_hash, status FROM paper_client_order_claims
+                   WHERE user_id=? AND account_ref=? AND client_order_id=?""",
+                (self._user_id, self._account_ref, client_order_id),
+            ).fetchone()
+            if row is not None:
+                if row[0] != digest:
+                    conn.rollback()
+                    raise ValueError("client_order_id is already bound to a different order payload")
+                conn.commit()
+                prior = self._find_client_order(client_order_id)
+                if prior is not None:
+                    return prior
+                # Existing in-progress claim after an interrupted/crashed submit:
+                # return UNKNOWN and never simulate the side effect a second time.
+                return BrokerOrderResult(
+                    order_id=f"paper-unknown-{client_order_id}",
+                    local_order_id=client_order_id, status="unknown",
+                    symbol=request["symbol"], exchange=request["symbol"].split(":")[0],
+                    side=request["side"], product=request["product"],
+                    order_type=request["order_type"], quantity=Decimal(request["quantity"]),
+                    price=Decimal(request["price"]) if request.get("price") else None,
+                    error_message="Existing client-order claim has no final broker result",
+                )
+            conn.execute(
+                """INSERT INTO paper_client_order_claims
+                   (user_id, account_ref, client_order_id, request_hash, request_json,
+                    status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?, ?)""",
+                (self._user_id, self._account_ref, client_order_id,
+                 digest, payload_json, now, now),
+            )
+            conn.commit()
+        return None
+
+    def _persist_order_book(self, order: BrokerOrderResult) -> None:
+        if not order.local_order_id:
+            raise ValueError("Paper order must have a client correlation ID")
+        payload = json.dumps(order.model_dump(mode="json"), sort_keys=True)
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
+            conn.execute(
+                """INSERT INTO paper_order_book
+                   (user_id, account_ref, client_order_id, broker_order_id, payload_json, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id, account_ref, client_order_id) DO UPDATE SET
+                     broker_order_id=excluded.broker_order_id,
+                     payload_json=excluded.payload_json, updated_at=excluded.updated_at""",
+                (self._user_id, self._account_ref, order.local_order_id, order.order_id,
+                 payload, datetime.utcnow().isoformat()),
+            )
+            conn.execute(
+                """UPDATE paper_client_order_claims SET status='COMPLETED', updated_at=?
+                   WHERE user_id=? AND account_ref=? AND client_order_id=?""",
+                (datetime.utcnow().isoformat(), self._user_id, self._account_ref, order.local_order_id),
+            )
+            conn.commit()
+
+    def _find_client_order(self, client_order_id: str) -> Optional[BrokerOrderResult]:
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
+            row = conn.execute(
+                """SELECT payload_json FROM paper_order_book
+                   WHERE user_id=? AND account_ref=? AND client_order_id=?""",
+                (self._user_id, self._account_ref, client_order_id),
+            ).fetchone()
+        if row is None:
+            return None
+        order = BrokerOrderResult.model_validate(json.loads(row[0]))
+        self._order_index[order.order_id] = order
+        return order
+
+    def _assert_client_request(
+        self, prior: BrokerOrderResult, *, symbol: str, side: BrokerSide,
+        product: ProductType, order_type: OrderType, quantity: Decimal,
+        price: Optional[Decimal], stop_loss: Optional[Decimal], target: Optional[Decimal],
+    ) -> None:
+        expected = (
+            prior.symbol, str(prior.side), str(prior.product), str(prior.order_type),
+            Decimal(str(prior.quantity or 0)), prior.price, prior.stop_loss, prior.target,
+        )
+        observed = (
+            symbol, str(side), str(product), str(order_type), Decimal(str(quantity)),
+            price, stop_loss, target,
+        )
+        if expected != observed:
+            raise ValueError("client_order_id is already bound to a different order payload")
+
+    def _persist_position(self, symbol: str) -> None:
+        position = self._position_index.get(symbol)
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
+            if position is None or position["quantity"] <= 0:
+                conn.execute(
+                    "DELETE FROM paper_position_book WHERE user_id=? AND account_ref=? AND symbol=?",
+                    (self._user_id, self._account_ref, symbol),
+                )
+            else:
+                payload = json.dumps({
+                    "quantity": str(position["quantity"]),
+                    "avg_price": str(position["avg_price"]),
+                    "realised_pnl": str(position["realised_pnl"]),
+                }, sort_keys=True)
+                conn.execute(
+                    """INSERT INTO paper_position_book(user_id, account_ref, symbol, payload_json)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(user_id, account_ref, symbol) DO UPDATE SET payload_json=excluded.payload_json""",
+                    (self._user_id, self._account_ref, symbol, payload),
+                )
+            conn.commit()
+
+    def _persist_trade(self, trade: BrokerTrade) -> None:
+        payload = json.dumps(trade.model_dump(mode="json"), sort_keys=True)
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO paper_trade_book
+                   (user_id, account_ref, trade_id, broker_order_id, payload_json)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (self._user_id, self._account_ref, trade.trade_id, trade.order_id, payload),
+            )
+            conn.commit()
 
     # ------------------------------------------------------------------
     # Internal: connect - paper broker is always "connected"
@@ -294,10 +544,21 @@ class PaperBroker(BrokerBase):
         price: Optional[Decimal] = None,
         stop_loss: Optional[Decimal] = None,
         target: Optional[Decimal] = None,
+        client_order_id: Optional[str] = None,
     ) -> BrokerOrderResult:
+        correlation_id = str(client_order_id or uuid4().hex)
         async with self._lock:
+            self._load_persisted_state()
+            prior = self._find_client_order(correlation_id)
+            if prior is not None:
+                self._assert_client_request(
+                    prior, symbol=symbol, side=side, product=product, order_type=order_type,
+                    quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+                )
+                return prior
             return await self._place_order_unlocked(
-                symbol, side, product, order_type, quantity, price, stop_loss, target
+                symbol, side, product, order_type, quantity, price, stop_loss, target,
+                client_order_id=correlation_id,
             )
 
     async def _place_order_unlocked(
@@ -310,15 +571,34 @@ class PaperBroker(BrokerBase):
         price: Optional[Decimal] = None,
         stop_loss: Optional[Decimal] = None,
         target: Optional[Decimal] = None,
+        client_order_id: Optional[str] = None,
     ) -> BrokerOrderResult:
         """Core order logic without lock acquisition (used by square_off/kill_switch)."""
+        correlation_id = str(client_order_id or uuid4().hex)
+        prior = self._find_client_order(correlation_id)
+        if prior is not None:
+            self._assert_client_request(
+                prior, symbol=symbol, side=side, product=product, order_type=order_type,
+                quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+            )
+            return prior
+        claim = self._claim_client_order(
+            correlation_id,
+            self._order_request_payload(
+                symbol=symbol, side=side, product=product, order_type=order_type,
+                quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+            ),
+        )
+        if claim is not None:
+            return claim
         # 1. Validation
         validation = await self._validate_order(
             symbol, side, product, order_type, quantity, price, stop_loss, target
         )
         if not validation["allowed"]:
-            return BrokerOrderResult(
-                order_id=f"paper-{datetime.utcnow().timestamp()}",
+            rejected = BrokerOrderResult(
+                order_id=f"paper-{uuid4().hex}",
+                local_order_id=correlation_id,
                 status=BrokerOrderStatus.REJECTED,
                 symbol=symbol,
                 exchange=symbol.split(":")[0] if ":" in symbol else "NSE",
@@ -341,6 +621,9 @@ class PaperBroker(BrokerBase):
                     }
                 ),
             )
+            self._order_index[rejected.order_id] = rejected
+            self._persist_order_book(rejected)
+            return rejected
 
         # 2. Determine fill price
         quote = await self.quote(symbol)
@@ -368,7 +651,7 @@ class PaperBroker(BrokerBase):
             gross_returns = (fill_price - avg_before) * min(abs(quantity), pos_info_before["quantity"] if pos_info_before else abs(quantity))
 
         # 5. Build order result
-        order_id = f"paper-{datetime.utcnow().timestamp():.0f}"
+        order_id = f"paper-{uuid4().hex}"
         filled_qty = abs(quantity)
         client_payload = json.dumps(
             {
@@ -383,6 +666,7 @@ class PaperBroker(BrokerBase):
 
         result = BrokerOrderResult(
             order_id=order_id,
+            local_order_id=correlation_id,
             status=BrokerOrderStatus.FILLED,
             symbol=symbol,
             exchange=symbol.split(":")[0] if ":" in symbol else "NSE",
@@ -399,13 +683,21 @@ class PaperBroker(BrokerBase):
             pnl=gross_returns,
         )
 
-        # 6. Index the result
+        # 6. Persist durable order and trade records before acknowledging.
         self._order_index[order_id] = result
+        self._persist_order_book(result)
+        trade = BrokerTrade(
+            trade_id=uuid4().hex, order_id=order_id, local_order_id=correlation_id,
+            symbol=symbol, product=str(product), side=str(side), quantity=filled_qty, price=fill_price,
+            executed_at=datetime.utcnow(), fees=brokerage, realized_pnl=gross_returns,
+        )
+        self._trade_index[trade.trade_id] = trade
+        self._persist_trade(trade)
 
         # 7. Persist audit row
         await self._persist_audit(
-            local_order_id=order_id,
-            broker_order_id="",
+            local_order_id=correlation_id,
+            broker_order_id=order_id,
             symbol=symbol,
             exchange=symbol.split(":")[0] if ":" in symbol else "NSE",
             side=side if isinstance(side, str) else side.value,
@@ -513,6 +805,7 @@ class PaperBroker(BrokerBase):
             pos_info["quantity"] -= sell_qty
             if pos_info["quantity"] <= 0:
                 self._position_index.pop(symbol, None)
+        self._persist_position(symbol)
 
     def _close_position(self, symbol: str, quantity: Decimal) -> None:
         """Reduce a long position (possibly to zero)."""
@@ -584,6 +877,7 @@ class PaperBroker(BrokerBase):
                 if order.status not in (BrokerOrderStatus.FILLED, BrokerOrderStatus.CANCELLED, BrokerOrderStatus.REJECTED):
                     updated = order.model_copy(update={"status": BrokerOrderStatus.CANCELLED})
                     self._order_index[order_id] = updated
+                    self._persist_order_book(updated)
                     cancelled.append(order_id)
             return {"cancelled_order_ids": cancelled, "count": len(cancelled)}
 
@@ -621,14 +915,22 @@ class PaperBroker(BrokerBase):
     # Order listing / positions (required by BrokerBase)
     # ------------------------------------------------------------------
     async def orders(self, cursor: Optional[str] = None) -> BrokerOrders:
-        """List tracked orders (from the in-memory index), oldest first."""
+        """List durable account-scoped orders, oldest first."""
+        self._load_persisted_state()
         items = [
             o for o in sorted(self._order_index.values(), key=lambda r: r.submitted_at)
         ]
         return BrokerOrders(orders=items, has_more=False, next_cursor=None)
 
+    async def trades(self, cursor: Optional[str] = None) -> BrokerTrades:
+        """Return persisted fills; paper history is complete in the local book."""
+        self._load_persisted_state()
+        items = sorted(self._trade_index.values(), key=lambda item: item.executed_at)
+        return BrokerTrades(trades=items, has_more=False, next_cursor=None)
+
     async def positions(self) -> List[BrokerPosition]:
-        """Return all open positions."""
+        """Return all open positions restored from disk."""
+        self._load_persisted_state()
         return [
             self._get_position(sym)
             for sym, info in self._position_index.items()
@@ -644,6 +946,7 @@ class PaperBroker(BrokerBase):
         target: Optional[Decimal] = None,
     ) -> BrokerOrderResult:
         """Modify an existing order (paper: mark as modified, no re-execution)."""
+        self._load_persisted_state()
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
@@ -660,10 +963,12 @@ class PaperBroker(BrokerBase):
             }
         )
         self._order_index[order_id] = updated
+        self._persist_order_book(updated)
         return updated
 
     async def cancel_order(self, order_id: str) -> BrokerOrderResult:
         """Cancel an order (paper: only if still pending)."""
+        self._load_persisted_state()
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
@@ -679,6 +984,7 @@ class PaperBroker(BrokerBase):
             )
         updated = existing.model_copy(update={"status": BrokerOrderStatus.CANCELLED})
         self._order_index[order_id] = updated
+        self._persist_order_book(updated)
         return updated
 
     # ------------------------------------------------------------------
