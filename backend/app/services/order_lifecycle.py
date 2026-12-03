@@ -89,7 +89,10 @@ class OrderLifecycleService:
         )
         self.session.add(row)
         await self.session.flush()
-        await self._append_event(row, "created", "CREATED", None, {"request_hash": digest})
+        await self._append_event(
+            row, "created", "CREATED", None, "CREATED",
+            {"request_hash": digest},
+        )
         return row, False
 
     async def _append_event(self, row, event_key, event_type, from_status, to_status, payload=None):
