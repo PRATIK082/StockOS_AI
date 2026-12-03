@@ -130,7 +130,7 @@ class DurableOrderCoordinator:
                 )
         return {"intent_id": intent.id, "broker_order_id": (None if result.order_id.startswith("paper-unknown-") else result.order_id),
                 "status": mapped, "filled_quantity": str(result.filled_quantity or 0),
-                "filled_price": str(result.filled_price or 0), "reconciliation_required": False}
+                "filled_price": str(result.filled_price or 0), "reconciliation_required": mapped == "UNKNOWN"}
 
     async def reconcile(self, *, user_id: str, broker_name: str, account_ref: str) -> dict[str, Any]:
         """Run read-only broker/order/trade/position reconciliation."""
