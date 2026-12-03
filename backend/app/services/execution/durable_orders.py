@@ -78,6 +78,7 @@ class DurableOrderCoordinator:
                 event_key="risk-reserved",
             )
             intent.risk_reservation_id = intent.id
+            intent.initial_risk_amount = Decimal(str(risk_amount))
 
         # No database transaction is held over broker network I/O.
         async with self.session.begin():
