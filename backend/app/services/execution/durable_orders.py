@@ -86,12 +86,13 @@ class DurableOrderCoordinator:
                 event_key="submit-dispatched",
             )
 
-        broker = get_broker(name="paper", user_id=user_id)
+        broker = get_broker(name="paper", user_id=user_id, session=self.session, account_ref=account_ref)
         try:
             result = await broker.place_order(
                 symbol=symbol, side=BrokerSide(side.upper()), product=ProductType.CNC,
                 order_type=OrderType(order_type.upper()), quantity=Decimal(str(quantity)),
                 price=Decimal(str(limit_price)) if limit_price is not None else None,
+                client_order_id=intent.client_order_id,
             )
         except Exception as exc:
             async with self.session.begin():
@@ -102,6 +103,8 @@ class DurableOrderCoordinator:
             return {"intent_id": intent.id, "status": "UNKNOWN", "reconciliation_required": True}
 
         mapped = _status(result.status)
+        if result.local_order_id != intent.client_order_id:
+            mapped = "UNKNOWN"
         async with self.session.begin():
             await self.lifecycle.transition(
                 intent_id=intent.id, user_id=user_id, to_status=mapped,
@@ -109,8 +112,11 @@ class DurableOrderCoordinator:
                 broker_order_id=result.order_id,
                 payload={"filled_quantity": str(result.filled_quantity or 0),
                          "filled_price": str(result.filled_price or 0)},
-                error=result.error_message,
+                error=result.error_message or ("Broker did not echo client correlation ID" if result.local_order_id != intent.client_order_id else None),
             )
+            intent.filled_quantity = Decimal(str(result.filled_quantity or 0))
+            average = result.avg_price or result.filled_price
+            intent.average_fill_price = Decimal(str(average)) if average is not None else None
             if mapped == "REJECTED":
                 await self.risk.release_reservation(
                     user_id=user_id, broker=broker_name, account_ref=account_ref,
@@ -126,40 +132,23 @@ class DurableOrderCoordinator:
                 "filled_price": str(result.filled_price or 0), "reconciliation_required": False}
 
     async def reconcile(self, *, user_id: str, broker_name: str, account_ref: str) -> dict[str, Any]:
-        """Match known broker IDs to broker order snapshots; never retry submissions."""
+        """Run read-only broker/order/trade/position reconciliation."""
+        from app.services.execution.reconciliation import BrokerReconciliationService
+
         if broker_name.lower() != "paper":
             raise RuntimeError("Only paper broker reconciliation is enabled in this phase")
-        broker = get_broker(name="paper", user_id=user_id)
-        broker_orders = await broker.orders()
-        by_id = {str(order.order_id): order for order in broker_orders.orders}
-        async with self.session.begin():
-            from sqlalchemy import select
-            from app.db.models.order_lifecycle import OrderIntent
-            intents = (await self.session.scalars(select(OrderIntent).where(
-                OrderIntent.user_id == user_id, OrderIntent.broker == broker_name.lower(),
-                OrderIntent.account_ref == account_ref,
-                OrderIntent.status.in_({"SUBMITTING", "UNKNOWN", "ACKNOWLEDGED", "PARTIALLY_FILLED"}),
-            ).with_for_update())).all()
-            matched = 0
-            unresolved = 0
-            for intent in intents:
-                snapshot = by_id.get(str(intent.broker_order_id)) if intent.broker_order_id else None
-                if snapshot is None:
-                    unresolved += 1
-                    continue
-                target = _status(snapshot.status)
-                if target == intent.status:
-                    continue
-                try:
-                    await self.lifecycle.transition(
-                        intent_id=intent.id, user_id=user_id, to_status=target,
-                        event_key=f"reconcile:{snapshot.order_id}:{target}",
-                        broker_order_id=snapshot.order_id,
-                        payload={"filled_quantity": str(snapshot.filled_quantity or 0),
-                                 "filled_price": str(snapshot.filled_price or 0)},
-                    )
-                    matched += 1
-                except ValueError:
-                    unresolved += 1
-        return {"matched": matched, "unresolved": unresolved,
-                "orders_seen": len(by_id), "blind_retries": 0}
+        broker = get_broker(name="paper", user_id=user_id, session=self.session, account_ref=account_ref)
+        return await BrokerReconciliationService(self.session).reconcile(
+            broker=broker, user_id=user_id, broker_name=broker_name, account_ref=account_ref,
+        )
+
+    async def recover_pending(self, *, user_id: str, broker_name: str, account_ref: str) -> dict[str, Any]:
+        """Recover SUBMITTING/UNKNOWN/CANCEL_PENDING using broker snapshots only."""
+        from app.services.execution.reconciliation import BrokerReconciliationService
+
+        if broker_name.lower() != "paper":
+            raise RuntimeError("Only paper broker recovery is enabled in this phase")
+        broker = get_broker(name="paper", user_id=user_id, session=self.session, account_ref=account_ref)
+        return await BrokerReconciliationService(self.session).recover_pending(
+            broker=broker, user_id=user_id, broker_name=broker_name, account_ref=account_ref,
+        )
