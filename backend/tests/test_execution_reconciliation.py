@@ -325,7 +325,7 @@ async def test_paper_order_book_survives_new_adapter_instance_and_deduplicates_c
 
     duplicate = await restarted.place_order(**request)
     assert duplicate.order_id == result.order_id
-    assert len(await restarted.trades()) == 1
+    assert len((await restarted.trades()).trades) == 1
     with pytest.raises(ValueError, match="different order payload"):
         await restarted.place_order(**{**request, "quantity": Decimal("3")})
 
