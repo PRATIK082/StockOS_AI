@@ -238,6 +238,49 @@ async def test_submitting_intent_missing_from_snapshot_becomes_unknown_without_r
 
 
 @pytest.mark.asyncio
+async def test_unknown_broker_order_status_is_reported_and_halts(execution_session):
+    lifecycle = OrderLifecycleService(execution_session)
+    ledger = RiskLedgerService(execution_session)
+    async with execution_session.begin():
+        intent, _ = await lifecycle.create_intent(
+            user_id="execution-user", broker="paper", account_ref="paper-3",
+            idempotency_key="ambiguous-paper-claim", symbol="NSE:TCS", side="BUY",
+            quantity=Decimal("1"), order_type="MARKET", limit_price=None,
+        )
+        await ledger.reserve(
+            user_id="execution-user", broker="paper", account_ref="paper-3",
+            intent_id=intent.id, amount=Decimal("100"),
+            max_daily_loss=Decimal("5000"),
+        )
+        intent.initial_risk_amount = Decimal("100")
+        await lifecycle.transition(
+            intent_id=intent.id, user_id="execution-user", to_status="RISK_RESERVED",
+            event_key="unknown-claim-risk",
+        )
+        await lifecycle.transition(
+            intent_id=intent.id, user_id="execution-user", to_status="SUBMITTING",
+            event_key="unknown-claim-dispatched",
+        )
+    unknown = BrokerOrderResult(
+        order_id=f"paper-unknown-{intent.client_order_id}",
+        local_order_id=intent.client_order_id, status="unknown",
+        symbol="NSE:TCS", exchange="NSE", side="BUY", product="CNC",
+        order_type="MARKET", quantity=Decimal("1"),
+        filled_quantity=Decimal("0"),
+        error_message="Interrupted client-order claim",
+    )
+    broker = SnapshotBroker([unknown], [], [])
+    result = await BrokerReconciliationService(execution_session).recover_pending(
+        broker=broker, user_id="execution-user", broker_name="paper", account_ref="paper-3",
+    )
+    stored = await execution_session.get(OrderIntent, intent.id)
+    assert stored.status == "UNKNOWN"
+    assert stored.broker_order_id is None
+    assert result["status"] == "HALTED"
+    assert any(item["type"] == "UNKNOWN_BROKER_ORDER_STATUS" for item in result["differences"])
+
+
+@pytest.mark.asyncio
 async def test_paper_order_book_survives_new_adapter_instance_and_deduplicates_client_id(
     tmp_path, monkeypatch
 ):
