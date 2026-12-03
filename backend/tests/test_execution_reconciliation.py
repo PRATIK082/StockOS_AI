@@ -107,8 +107,10 @@ async def _create_cancel_pending_intent(session):
 async def test_terminal_partial_fill_releases_only_unfilled_risk(execution_session):
     intent_id = await _create_cancel_pending_intent(execution_session)
     intent = await execution_session.get(OrderIntent, intent_id)
+    client_order_id = intent.client_order_id
+    await execution_session.rollback()  # reconciliation owns and commits its transaction
     broker_order = BrokerOrderResult(
-        order_id="paper-broker-1", local_order_id=intent.client_order_id,
+        order_id="paper-broker-1", local_order_id=client_order_id,
         status="cancelled", symbol="NSE:INFY", exchange="NSE",
         side="BUY", product="CNC", order_type="MARKET",
         quantity=Decimal("5"), filled_quantity=Decimal("2"),
@@ -116,7 +118,7 @@ async def test_terminal_partial_fill_releases_only_unfilled_risk(execution_sessi
     )
     broker_trade = BrokerTrade(
         trade_id="trade-1", order_id="paper-broker-1",
-        local_order_id=intent.client_order_id,
+        local_order_id=client_order_id,
         symbol="NSE:INFY", product="CNC", side="BUY",
         quantity=Decimal("2"), price=Decimal("100"),
         executed_at=datetime.now(timezone.utc),
@@ -164,8 +166,10 @@ async def test_terminal_partial_fill_releases_only_unfilled_risk(execution_sessi
 async def test_position_difference_halts_account(execution_session):
     intent_id = await _create_cancel_pending_intent(execution_session)
     intent = await execution_session.get(OrderIntent, intent_id)
+    client_order_id = intent.client_order_id
+    await execution_session.rollback()
     order = BrokerOrderResult(
-        order_id="paper-broker-2", local_order_id=intent.client_order_id,
+        order_id="paper-broker-2", local_order_id=client_order_id,
         status="cancelled", symbol="NSE:INFY", exchange="NSE",
         side="BUY", product="CNC", order_type="MARKET",
         quantity=Decimal("5"), filled_quantity=Decimal("2"),
@@ -173,7 +177,7 @@ async def test_position_difference_halts_account(execution_session):
     )
     trade = BrokerTrade(
         trade_id="trade-2", order_id="paper-broker-2",
-        local_order_id=intent.client_order_id,
+        local_order_id=client_order_id,
         symbol="NSE:INFY", product="CNC", side="BUY",
         quantity=Decimal("2"), price=Decimal("100"),
         executed_at=datetime.now(timezone.utc),
