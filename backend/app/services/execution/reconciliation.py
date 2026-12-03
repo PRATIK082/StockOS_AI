@@ -157,7 +157,8 @@ class BrokerReconciliationService:
                     differences.append({"type": "CLIENT_CORRELATION_MISMATCH", "intent_id": intent.id})
                     unresolved_orders += 1
                     continue
-                if intent.broker_order_id and intent.broker_order_id != broker_order_id:
+                provisional_id = broker_order_id.startswith("paper-unknown-")
+                if intent.broker_order_id and not intent.broker_order_id.startswith("paper-unknown-") and intent.broker_order_id != broker_order_id:
                     differences.append({
                         "type": "BROKER_ORDER_ID_CHANGED", "intent_id": intent.id,
                         "stored": intent.broker_order_id, "observed": broker_order_id,
@@ -184,6 +185,12 @@ class BrokerReconciliationService:
                     continue
 
                 target = map_broker_status(snapshot.status)
+                if target == "UNKNOWN":
+                    differences.append({
+                        "type": "UNKNOWN_BROKER_ORDER_STATUS", "intent_id": intent.id,
+                        "broker_order_id": broker_order_id, "raw_status": str(snapshot.status),
+                    })
+                    unresolved_orders += 1
                 if intent.status == "CANCEL_PENDING" and target == "ACKNOWLEDGED":
                     differences.append({
                         "type": "CANCEL_NOT_CONFIRMED", "intent_id": intent.id,
@@ -209,7 +216,8 @@ class BrokerReconciliationService:
                         },
                         error=snapshot.error_message,
                     )
-                intent.broker_order_id = broker_order_id
+                if not provisional_id:
+                    intent.broker_order_id = broker_order_id
                 intent.filled_quantity = filled
                 average = snapshot.avg_price or snapshot.filled_price
                 intent.average_fill_price = (
