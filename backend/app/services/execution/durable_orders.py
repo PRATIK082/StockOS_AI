@@ -110,7 +110,7 @@ class DurableOrderCoordinator:
             await self.lifecycle.transition(
                 intent_id=intent.id, user_id=user_id, to_status=mapped,
                 event_key=f"broker-result:{result.order_id}:{mapped}",
-                broker_order_id=result.order_id,
+                broker_order_id=(None if result.order_id.startswith("paper-unknown-") else result.order_id),
                 payload={"filled_quantity": str(result.filled_quantity or 0),
                          "filled_price": str(result.filled_price or 0)},
                 error=result.error_message or ("Broker did not echo client correlation ID" if result.local_order_id != intent.client_order_id else None),
@@ -128,7 +128,7 @@ class DurableOrderCoordinator:
                     user_id=user_id, broker=broker_name, account_ref=account_ref,
                     intent_id=intent.id,
                 )
-        return {"intent_id": intent.id, "broker_order_id": result.order_id,
+        return {"intent_id": intent.id, "broker_order_id": (None if result.order_id.startswith("paper-unknown-") else result.order_id),
                 "status": mapped, "filled_quantity": str(result.filled_quantity or 0),
                 "filled_price": str(result.filled_price or 0), "reconciliation_required": False}
 
