@@ -169,6 +169,7 @@ class BrokerTrade(BaseModel):
     order_id: str
     local_order_id: Optional[str] = None
     symbol: str
+    product: str = "CNC"
     side: str
     quantity: Decimal
     price: Decimal
