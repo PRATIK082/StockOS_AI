@@ -36,6 +36,7 @@ class OrderIntent(CoreModel):
     client_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     filled_quantity: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False, default=0)
     average_fill_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 6), nullable=True)
+    initial_risk_amount: Mapped[Decimal | None] = mapped_column(Numeric(20, 6), nullable=True)
     risk_reservation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
