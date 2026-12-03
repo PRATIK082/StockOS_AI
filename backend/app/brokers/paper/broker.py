@@ -817,6 +817,7 @@ class PaperBroker(BrokerBase):
         pos_info["quantity"] -= sell_qty
         if pos_info["quantity"] <= 0:
             self._position_index.pop(symbol, None)
+        self._persist_position(symbol)
 
     def _get_position(self, symbol: str) -> BrokerPosition:
         """Return a BrokerPosition for the given symbol."""
@@ -859,7 +860,8 @@ class PaperBroker(BrokerBase):
                         closed_order_ids.append(result.order_id)
                         total_pnl += result.pnl or Decimal("0.00")
 
-            self._position_index.clear()
+            # Successful SELL fills already persist position reductions. Do not
+            # clear residual positions after failed/partial exits.
             self._daily_gross_pnl = Decimal("0.00")
 
             return {
@@ -872,6 +874,7 @@ class PaperBroker(BrokerBase):
     async def cancel_all_orders(self) -> Dict[str, Any]:
         """Cancel all open (non-filled) orders without touching positions."""
         async with self._lock:
+            self._load_persisted_state()
             cancelled: List[str] = []
             for order_id, order in list(self._order_index.items()):
                 if order.status not in (BrokerOrderStatus.FILLED, BrokerOrderStatus.CANCELLED, BrokerOrderStatus.REJECTED):
@@ -884,6 +887,7 @@ class PaperBroker(BrokerBase):
     async def kill_switch(self) -> Dict[str, Any]:
         """Emergency stop - square off all positions and reject new entries."""
         async with self._lock:
+            self._load_persisted_state()
             closed_order_ids: List[str] = []
             total_pnl = Decimal("0.00")
 
