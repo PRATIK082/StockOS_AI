@@ -23,7 +23,7 @@ Key design notes:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -173,7 +173,7 @@ class BrokerTrade(BaseModel):
     side: str
     quantity: Decimal
     price: Decimal
-    executed_at: datetime = Field(default_factory=datetime.utcnow)
+    executed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     fees: Decimal = Decimal("0")
     realized_pnl: Decimal = Decimal("0")
 
