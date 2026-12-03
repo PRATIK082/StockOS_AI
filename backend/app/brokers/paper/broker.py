@@ -843,6 +843,7 @@ class PaperBroker(BrokerBase):
     # ------------------------------------------------------------------
     async def square_off(self) -> Dict[str, Any]:
         async with self._lock:
+            self._load_persisted_state()
             closed_order_ids: List[str] = []
             total_pnl = Decimal("0.00")
 
@@ -877,6 +878,10 @@ class PaperBroker(BrokerBase):
             self._load_persisted_state()
             cancelled: List[str] = []
             for order_id, order in list(self._order_index.items()):
+                # A synthetic UNKNOWN represents a crashed client-ID claim, not
+                # a broker order ID. Never fabricate a cancellation for it.
+                if order_id.startswith("paper-unknown-"):
+                    continue
                 if order.status not in (BrokerOrderStatus.FILLED, BrokerOrderStatus.CANCELLED, BrokerOrderStatus.REJECTED):
                     updated = order.model_copy(update={"status": BrokerOrderStatus.CANCELLED})
                     self._order_index[order_id] = updated
@@ -952,6 +957,8 @@ class PaperBroker(BrokerBase):
     ) -> BrokerOrderResult:
         """Modify an existing order (paper: mark as modified, no re-execution)."""
         self._load_persisted_state()
+        if order_id.startswith("paper-unknown-"):
+            raise RuntimeError("Cannot modify an unresolved paper client-order claim")
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
@@ -974,6 +981,8 @@ class PaperBroker(BrokerBase):
     async def cancel_order(self, order_id: str) -> BrokerOrderResult:
         """Cancel an order (paper: only if still pending)."""
         self._load_persisted_state()
+        if order_id.startswith("paper-unknown-"):
+            raise RuntimeError("Cannot cancel an unresolved paper client-order claim without broker confirmation")
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
