@@ -262,7 +262,10 @@ class BrokerReconciliationService:
             # before persisting the broker response. Absence in a complete broker
             # snapshot is not proof the order was never accepted.
             for intent in intents:
-                if intent.status in {"SUBMITTING", "UNKNOWN", "CANCEL_PENDING"} and intent.id not in observed_intent_ids:
+                if intent.status in {
+                    "SUBMITTING", "UNKNOWN", "CANCEL_PENDING",
+                    "ACKNOWLEDGED", "PARTIALLY_FILLED",
+                } and intent.id not in observed_intent_ids:
                     if intent.status == "SUBMITTING":
                         await self.lifecycle.transition(
                             intent_id=intent.id, user_id=user_id, to_status="UNKNOWN",
@@ -293,6 +296,23 @@ class BrokerReconciliationService:
                     differences.append({"type": "TRADE_CLIENT_CORRELATION_MISMATCH",
                                         "trade_id": str(trade.trade_id), "intent_id": intent.id})
                     continue
+                if intent.broker_order_id and not intent.broker_order_id.startswith("paper-unknown-") and intent.broker_order_id != broker_order_id:
+                    differences.append({
+                        "type": "TRADE_BROKER_ORDER_ID_MISMATCH",
+                        "trade_id": str(trade.trade_id), "intent_id": intent.id,
+                        "expected": intent.broker_order_id, "observed": broker_order_id,
+                    })
+                    continue
+                quantity = _decimal(trade.quantity, "trade quantity")
+                price = _decimal(trade.price, "trade price")
+                side = str(trade.side).upper()
+                if quantity <= 0 or price <= 0 or side not in {"BUY", "SELL"}:
+                    differences.append({
+                        "type": "INVALID_BROKER_TRADE",
+                        "trade_id": str(trade.trade_id), "intent_id": intent.id,
+                        "quantity": str(quantity), "price": str(price), "side": side,
+                    })
+                    continue
                 prior = await self.session.scalar(select(BrokerExecutionTrade).where(
                     BrokerExecutionTrade.user_id == user_id,
                     BrokerExecutionTrade.broker == broker_name,
@@ -305,13 +325,25 @@ class BrokerReconciliationService:
                         trade_id=str(trade.trade_id), broker_order_id=broker_order_id,
                         client_order_id=client_id or intent.client_order_id, intent_id=intent.id,
                         symbol=str(trade.symbol).upper(), product=str(trade.product).upper(),
-                        side=str(trade.side).upper(), quantity=_decimal(trade.quantity, "trade quantity"),
-                        price=_decimal(trade.price, "trade price"),
+                        side=side, quantity=quantity, price=price,
                         fees=_decimal(trade.fees, "trade fees"),
                         realized_pnl=_decimal(trade.realized_pnl, "trade realized P&L"),
                         executed_at=trade.executed_at,
                     ))
                     new_trades += 1
+                elif (
+                    prior.broker_order_id != broker_order_id
+                    or prior.intent_id != intent.id
+                    or prior.symbol != str(trade.symbol).upper()
+                    or prior.product != str(trade.product).upper()
+                    or prior.side != side
+                    or _decimal(prior.quantity, "stored trade quantity") != quantity
+                    or _decimal(prior.price, "stored trade price") != price
+                ):
+                    differences.append({
+                        "type": "TRADE_ID_COLLISION",
+                        "trade_id": str(trade.trade_id), "intent_id": intent.id,
+                    })
 
             await self.session.flush()
 
