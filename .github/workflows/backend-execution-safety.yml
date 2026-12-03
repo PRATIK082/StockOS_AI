@@ -1,0 +1,60 @@
+name: Backend execution safety tests
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-execution-safety.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-execution-safety.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-execution-safety-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  execution-safety:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install locked backend and test dependencies
+        run: uv sync --locked --group dev
+
+      - name: Compile application and Alembic migrations
+        run: uv run python -m compileall -q app alembic/versions
+
+      - name: Run execution lifecycle and risk safety tests
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./.ci-test.db
+          STOCKOS_RATE_LIMIT_DEFAULT_PER_MINUTE: "100000"
+          STOCKOS_RATE_LIMIT_AUTH_PER_MINUTE: "100000"
+        run: |
+          uv run pytest -q \
+            tests/test_execution_reconciliation.py \
+            tests/test_durable_order_coordinator.py \
+            tests/test_order_lifecycle.py \
+            tests/test_risk_ledger.py \
+            tests/test_paper_broker.py
