@@ -562,7 +562,7 @@ class PaperBroker(BrokerBase):
         self._persist_order_book(result)
         trade = BrokerTrade(
             trade_id=uuid4().hex, order_id=order_id, local_order_id=correlation_id,
-            symbol=symbol, side=str(side), quantity=filled_qty, price=fill_price,
+            symbol=symbol, product=str(product), side=str(side), quantity=filled_qty, price=fill_price,
             executed_at=datetime.utcnow(), fees=brokerage, realized_pnl=gross_returns,
         )
         self._trade_index[trade.trade_id] = trade
@@ -751,6 +751,7 @@ class PaperBroker(BrokerBase):
                 if order.status not in (BrokerOrderStatus.FILLED, BrokerOrderStatus.CANCELLED, BrokerOrderStatus.REJECTED):
                     updated = order.model_copy(update={"status": BrokerOrderStatus.CANCELLED})
                     self._order_index[order_id] = updated
+                    self._persist_order_book(updated)
                     cancelled.append(order_id)
             return {"cancelled_order_ids": cancelled, "count": len(cancelled)}
 
