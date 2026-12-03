@@ -163,6 +163,28 @@ class BrokerOrders(BaseModel):
     next_cursor: Optional[str] = None
 
 
+class BrokerTrade(BaseModel):
+    """Immutable execution/fill reported by a broker."""
+    trade_id: str
+    order_id: str
+    local_order_id: Optional[str] = None
+    symbol: str
+    product: str = "CNC"
+    side: str
+    quantity: Decimal
+    price: Decimal
+    executed_at: datetime = Field(default_factory=datetime.utcnow)
+    fees: Decimal = Decimal("0")
+    realized_pnl: Decimal = Decimal("0")
+
+
+class BrokerTrades(BaseModel):
+    """Paginated broker execution history."""
+    trades: List[BrokerTrade]
+    has_more: bool = False
+    next_cursor: Optional[str] = None
+
+
 # ------------------------------------------------------------------------- #
 # Abstract base class – all concrete brokers must inherit from this
 # ------------------------------------------------------------------------- #
@@ -253,6 +275,7 @@ class BrokerBase(ABC):
         price: Optional[Decimal] = None,
         stop_loss: Optional[Decimal] = None,
         target: Optional[Decimal] = None,
+        client_order_id: Optional[str] = None,
     ) -> BrokerOrderResult:
         """Submit an order to the broker.
 
@@ -290,6 +313,11 @@ class BrokerBase(ABC):
     @abstractmethod
     async def orders(self, cursor: Optional[str] = None) -> BrokerOrders:
         """List orders with optional pagination cursor."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def trades(self, cursor: Optional[str] = None) -> BrokerTrades:
+        """Return stable, unique broker executions and fill history."""
         raise NotImplementedError
 
     @abstractmethod
