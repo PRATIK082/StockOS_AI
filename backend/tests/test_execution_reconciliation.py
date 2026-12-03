@@ -155,6 +155,7 @@ async def test_terminal_partial_fill_releases_only_unfilled_risk(execution_sessi
     assert account.halted is False
 
     # Re-reading the same complete broker snapshot is idempotent.
+    await execution_session.rollback()
     again = await BrokerReconciliationService(execution_session).reconcile(
         broker=broker, user_id="execution-user", broker_name="paper", account_ref="paper-1",
     )
