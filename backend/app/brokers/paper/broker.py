@@ -905,7 +905,8 @@ class PaperBroker(BrokerBase):
                         closed_order_ids.append(result.order_id)
                         total_pnl += result.pnl or Decimal("0.00")
 
-            self._position_index.clear()
+            # Successful SELL fills already persist position reductions. Any
+            # residual position is retained when a close is rejected or partial.
             self._daily_gross_pnl = Decimal("0.00")
 
             return {
