@@ -209,7 +209,7 @@ class BrokerReconciliationService:
                     await self.lifecycle.transition(
                         intent_id=intent.id, user_id=user_id, to_status=target,
                         event_key=f"reconcile-order:{broker_order_id}:{target}:{filled}",
-                        broker_order_id=broker_order_id,
+                        broker_order_id=None if provisional_id else broker_order_id,
                         payload={
                             "filled_quantity": str(filled),
                             "average_fill_price": str(snapshot.avg_price or snapshot.filled_price or 0),
