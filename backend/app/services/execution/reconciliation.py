@@ -234,9 +234,14 @@ class BrokerReconciliationService:
                         RiskReservation.intent_id == intent.id,
                     ).with_for_update())
                     if reservation is not None:
+                        original_risk = (
+                            intent.initial_risk_amount
+                            if intent.initial_risk_amount is not None
+                            else reservation.amount
+                        )
                         retained = (
                             Decimal("0") if filled == 0
-                            else _decimal(reservation.amount, "reservation") * filled / ordered
+                            else _decimal(original_risk, "initial reservation") * filled / ordered
                         )
                         await self.risk.resize_reservation(
                             user_id=user_id, broker=broker_name,
