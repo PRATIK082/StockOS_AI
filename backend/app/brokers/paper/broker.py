@@ -23,6 +23,7 @@ Convention used throughout:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sqlite3
@@ -148,6 +149,19 @@ def _init_db() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS paper_client_order_claims (
+                user_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                client_order_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, account_ref, client_order_id)
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS paper_position_book (
                 user_id TEXT NOT NULL,
                 account_ref TEXT NOT NULL,
@@ -261,6 +275,11 @@ class PaperBroker(BrokerBase):
                 "SELECT symbol, payload_json FROM paper_position_book WHERE user_id=? AND account_ref=?",
                 (self._user_id, self._account_ref),
             ).fetchall()
+            claim_rows = conn.execute(
+                """SELECT client_order_id, request_json FROM paper_client_order_claims
+                   WHERE user_id=? AND account_ref=? AND status='IN_PROGRESS'""",
+                (self._user_id, self._account_ref),
+            ).fetchall()
         self._order_index = {
             broker_id: BrokerOrderResult.model_validate(json.loads(payload))
             for broker_id, payload in order_rows
@@ -277,6 +296,74 @@ class PaperBroker(BrokerBase):
                 "avg_price": Decimal(item["avg_price"]),
                 "realised_pnl": Decimal(item.get("realised_pnl", "0")),
             }
+        completed_clients = {order.local_order_id for order in self._order_index.values()}
+        for client_id, request_json in claim_rows:
+            if client_id in completed_clients:
+                continue
+            request = json.loads(request_json)
+            self._order_index[f"paper-unknown-{client_id}"] = BrokerOrderResult(
+                order_id=f"paper-unknown-{client_id}",
+                local_order_id=client_id,
+                status="unknown",
+                symbol=request["symbol"], exchange=request["symbol"].split(":")[0],
+                side=request["side"], product=request["product"],
+                order_type=request["order_type"], quantity=Decimal(request["quantity"]),
+                price=Decimal(request["price"]) if request.get("price") else None,
+                error_message="Paper order dispatch was interrupted; reconciliation required",
+            )
+
+    def _order_request_payload(self, *, symbol, side, product, order_type, quantity,
+                               price, stop_loss, target) -> dict:
+        return {
+            "symbol": str(symbol).upper(), "side": str(side).upper(),
+            "product": str(product).upper(), "order_type": str(order_type).upper(),
+            "quantity": str(Decimal(str(quantity))),
+            "price": str(price) if price is not None else None,
+            "stop_loss": str(stop_loss) if stop_loss is not None else None,
+            "target": str(target) if target is not None else None,
+        }
+
+    def _claim_client_order(self, client_order_id: str, request: dict) -> Optional[BrokerOrderResult]:
+        """Atomically claim a client ID across processes before simulated side effects."""
+        payload_json = json.dumps(request, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        now = datetime.utcnow().isoformat()
+        with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15, isolation_level=None) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT request_hash, status FROM paper_client_order_claims
+                   WHERE user_id=? AND account_ref=? AND client_order_id=?""",
+                (self._user_id, self._account_ref, client_order_id),
+            ).fetchone()
+            if row is not None:
+                if row[0] != digest:
+                    conn.rollback()
+                    raise ValueError("client_order_id is already bound to a different order payload")
+                conn.commit()
+                prior = self._find_client_order(client_order_id)
+                if prior is not None:
+                    return prior
+                # Existing in-progress claim after an interrupted/crashed submit:
+                # return UNKNOWN and never simulate the side effect a second time.
+                return BrokerOrderResult(
+                    order_id=f"paper-unknown-{client_order_id}",
+                    local_order_id=client_order_id, status="unknown",
+                    symbol=request["symbol"], exchange=request["symbol"].split(":")[0],
+                    side=request["side"], product=request["product"],
+                    order_type=request["order_type"], quantity=Decimal(request["quantity"]),
+                    price=Decimal(request["price"]) if request.get("price") else None,
+                    error_message="Existing client-order claim has no final broker result",
+                )
+            conn.execute(
+                """INSERT INTO paper_client_order_claims
+                   (user_id, account_ref, client_order_id, request_hash, request_json,
+                    status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?, ?)""",
+                (self._user_id, self._account_ref, client_order_id,
+                 digest, payload_json, now, now),
+            )
+            conn.commit()
+        return None
 
     def _persist_order_book(self, order: BrokerOrderResult) -> None:
         if not order.local_order_id:
@@ -292,6 +379,11 @@ class PaperBroker(BrokerBase):
                      payload_json=excluded.payload_json, updated_at=excluded.updated_at""",
                 (self._user_id, self._account_ref, order.local_order_id, order.order_id,
                  payload, datetime.utcnow().isoformat()),
+            )
+            conn.execute(
+                """UPDATE paper_client_order_claims SET status='COMPLETED', updated_at=?
+                   WHERE user_id=? AND account_ref=? AND client_order_id=?""",
+                (datetime.utcnow().isoformat(), self._user_id, self._account_ref, order.local_order_id),
             )
             conn.commit()
 
@@ -490,6 +582,15 @@ class PaperBroker(BrokerBase):
                 quantity=quantity, price=price, stop_loss=stop_loss, target=target,
             )
             return prior
+        claim = self._claim_client_order(
+            correlation_id,
+            self._order_request_payload(
+                symbol=symbol, side=side, product=product, order_type=order_type,
+                quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+            ),
+        )
+        if claim is not None:
+            return claim
         # 1. Validation
         validation = await self._validate_order(
             symbol, side, product, order_type, quantity, price, stop_loss, target
