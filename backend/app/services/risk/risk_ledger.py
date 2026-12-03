@@ -226,10 +226,21 @@ class RiskLedgerService:
         return True
 
     async def set_halt(self, *, user_id, broker, account_ref, reason):
-        day=india_trade_date()
-        user,br,acct,account,_=await self._ensure(user_id,broker,account_ref,day,Decimal("5000"))
-        account.halted=True; account.halt_reason=str(reason or "Risk halt")[:2000]; account.version+=1
-        await self._event(user,br,acct,day,"HALT",ZERO,f"halt:{account.version}")
+        day = india_trade_date()
+        user, br, acct = self._scope(user_id, broker, account_ref)
+        account = await self.session.scalar(select(RiskAccountState).where(
+            RiskAccountState.user_id == user,
+            RiskAccountState.broker == br,
+            RiskAccountState.account_ref == acct,
+        ).with_for_update())
+        if account is None:
+            _, _, _, account, _ = await self._ensure(
+                user, br, acct, day, Decimal("5000")
+            )
+        account.halted = True
+        account.halt_reason = str(reason or "Risk halt")[:2000]
+        account.version += 1
+        await self._event(user, br, acct, day, "HALT", ZERO, f"halt:{account.version}")
 
     async def clear_halt_after_reconciliation(self, *, user_id, broker, account_ref, reconciled, reconciliation_id):
         if not reconciled or not reconciliation_id:
