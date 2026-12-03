@@ -308,6 +308,22 @@ class PaperBroker(BrokerBase):
         self._order_index[order.order_id] = order
         return order
 
+    def _assert_client_request(
+        self, prior: BrokerOrderResult, *, symbol: str, side: BrokerSide,
+        product: ProductType, order_type: OrderType, quantity: Decimal,
+        price: Optional[Decimal], stop_loss: Optional[Decimal], target: Optional[Decimal],
+    ) -> None:
+        expected = (
+            prior.symbol, str(prior.side), str(prior.product), str(prior.order_type),
+            Decimal(str(prior.quantity or 0)), prior.price, prior.stop_loss, prior.target,
+        )
+        observed = (
+            symbol, str(side), str(product), str(order_type), Decimal(str(quantity)),
+            price, stop_loss, target,
+        )
+        if expected != observed:
+            raise ValueError("client_order_id is already bound to a different order payload")
+
     def _persist_position(self, symbol: str) -> None:
         position = self._position_index.get(symbol)
         with sqlite3.connect(str(PAPER_BROKER_DB_PATH), timeout=15) as conn:
@@ -442,6 +458,10 @@ class PaperBroker(BrokerBase):
         async with self._lock:
             prior = self._find_client_order(correlation_id)
             if prior is not None:
+                self._assert_client_request(
+                    prior, symbol=symbol, side=side, product=product, order_type=order_type,
+                    quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+                )
                 return prior
             return await self._place_order_unlocked(
                 symbol, side, product, order_type, quantity, price, stop_loss, target,
@@ -464,6 +484,10 @@ class PaperBroker(BrokerBase):
         correlation_id = str(client_order_id or uuid4().hex)
         prior = self._find_client_order(correlation_id)
         if prior is not None:
+            self._assert_client_request(
+                prior, symbol=symbol, side=side, product=product, order_type=order_type,
+                quantity=quantity, price=price, stop_loss=stop_loss, target=target,
+            )
             return prior
         # 1. Validation
         validation = await self._validate_order(
@@ -820,6 +844,7 @@ class PaperBroker(BrokerBase):
         target: Optional[Decimal] = None,
     ) -> BrokerOrderResult:
         """Modify an existing order (paper: mark as modified, no re-execution)."""
+        self._load_persisted_state()
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
@@ -841,6 +866,7 @@ class PaperBroker(BrokerBase):
 
     async def cancel_order(self, order_id: str) -> BrokerOrderResult:
         """Cancel an order (paper: only if still pending)."""
+        self._load_persisted_state()
         existing = self._order_index.get(order_id)
         if existing is None:
             return BrokerOrderResult(
