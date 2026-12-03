@@ -29,7 +29,7 @@ import os
 import sqlite3
 import threading
 from uuid import uuid4
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -689,7 +689,7 @@ class PaperBroker(BrokerBase):
         trade = BrokerTrade(
             trade_id=uuid4().hex, order_id=order_id, local_order_id=correlation_id,
             symbol=symbol, product=str(product), side=str(side), quantity=filled_qty, price=fill_price,
-            executed_at=datetime.utcnow(), fees=brokerage, realized_pnl=gross_returns,
+            executed_at=datetime.now(timezone.utc), fees=brokerage, realized_pnl=gross_returns,
         )
         self._trade_index[trade.trade_id] = trade
         self._persist_trade(trade)
