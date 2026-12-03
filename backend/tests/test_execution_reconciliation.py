@@ -74,6 +74,7 @@ async def _create_cancel_pending_intent(session):
         )
         assert reservation["allowed"]
         intent.risk_reservation_id = intent.id
+        intent.initial_risk_amount = Decimal("500")
         await lifecycle.transition(
             intent_id=intent.id, user_id="execution-user", to_status="RISK_RESERVED",
             event_key="test-risk-reserved",
