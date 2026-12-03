@@ -186,6 +186,45 @@ class RiskLedgerService:
         await self.session.flush()
         return True
 
+    async def resize_reservation(
+        self, *, user_id, broker, account_ref, intent_id, new_amount,
+        committed: bool = True, reason: str = "execution reconciliation",
+    ):
+        """Reduce reserved risk to the still-open filled exposure.
+
+        During a partial fill the full risk remains reserved: filled exposure
+        plus the working remainder still consume the original risk budget. Once
+        cancel/expiry is confirmed, this method releases only the unfilled
+        portion and retains the filled portion as committed position exposure.
+        """
+        amount = _money(new_amount, "new_amount")
+        if amount < ZERO:
+            raise ValueError("new_amount cannot be negative")
+        account, reservation = await self._reservation(
+            user_id, broker, account_ref, intent_id
+        )
+        if account is None or reservation is None:
+            return False
+        if reservation.status not in ("ACTIVE", "COMMITTED"):
+            return reservation.status == "RELEASED" and amount == ZERO
+        if amount > reservation.amount:
+            raise ValueError("reservation resize cannot increase risk")
+        released = _money(reservation.amount - amount, "released")
+        account.reserved_risk = max(
+            ZERO, _money(account.reserved_risk - released, "reserved_risk")
+        )
+        account.version += 1
+        if amount == ZERO:
+            reservation.status = "RELEASED"
+            reservation.reason = str(reason)[:500]
+            reservation.released_at = datetime.now(timezone.utc)
+        else:
+            reservation.amount = amount
+            reservation.status = "COMMITTED" if committed else "ACTIVE"
+            reservation.reason = str(reason)[:500]
+        await self.session.flush()
+        return True
+
     async def set_halt(self, *, user_id, broker, account_ref, reason):
         day=india_trade_date()
         user,br,acct,account,_=await self._ensure(user_id,broker,account_ref,day,Decimal("5000"))
