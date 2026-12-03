@@ -456,6 +456,7 @@ class PaperBroker(BrokerBase):
     ) -> BrokerOrderResult:
         correlation_id = str(client_order_id or uuid4().hex)
         async with self._lock:
+            self._load_persisted_state()
             prior = self._find_client_order(correlation_id)
             if prior is not None:
                 self._assert_client_request(
