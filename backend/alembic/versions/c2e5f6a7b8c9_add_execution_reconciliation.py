@@ -18,6 +18,10 @@ def upgrade() -> None:
     op.add_column("order_intents", sa.Column("client_order_id", sa.String(64), nullable=True))
     op.add_column("order_intents", sa.Column("filled_quantity", sa.Numeric(20, 6), nullable=False, server_default="0"))
     op.add_column("order_intents", sa.Column("average_fill_price", sa.Numeric(20, 6), nullable=True))
+    op.add_column("order_intents", sa.Column("initial_risk_amount", sa.Numeric(20, 6), nullable=True))
+    op.execute("""UPDATE order_intents SET initial_risk_amount = (
+        SELECT amount FROM risk_reservations WHERE risk_reservations.intent_id = order_intents.id LIMIT 1
+    ) WHERE initial_risk_amount IS NULL""")
     op.execute("UPDATE order_intents SET client_order_id = id WHERE client_order_id IS NULL")
     op.create_index("uq_order_intents_client_order_id", "order_intents", ["client_order_id"], unique=True)
 
@@ -75,6 +79,7 @@ def downgrade() -> None:
     op.drop_index("ix_broker_execution_trades_user_id", table_name="broker_execution_trades")
     op.drop_table("broker_execution_trades")
     op.drop_index("uq_order_intents_client_order_id", table_name="order_intents")
+    op.drop_column("order_intents", "initial_risk_amount")
     op.drop_column("order_intents", "average_fill_price")
     op.drop_column("order_intents", "filled_quantity")
     op.drop_column("order_intents", "client_order_id")
