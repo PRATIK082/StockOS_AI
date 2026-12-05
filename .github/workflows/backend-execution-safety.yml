@@ -1,0 +1,73 @@
+name: Backend execution safety tests
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-execution-safety.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-execution-safety.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-execution-safety-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  execution-safety:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Resolve and install backend and test dependencies
+        run: uv sync --group dev
+
+      - name: Compile changed execution, broker, risk and migration files
+        run: |
+          uv run python -m py_compile \
+            app/brokers/interface.py \
+            app/brokers/paper/broker.py \
+            app/brokers/zerodha/broker.py \
+            app/brokers/angelone/broker.py \
+            app/db/models/order_lifecycle.py \
+            app/db/models/execution_reconciliation.py \
+            app/services/order_lifecycle.py \
+            app/services/risk/risk_ledger.py \
+            app/services/execution/durable_orders.py \
+            app/services/execution/reconciliation.py \
+            alembic/versions/c2e5f6a7b8c9_add_execution_reconciliation.py \
+            tests/test_execution_reconciliation.py
+
+      - name: Run execution lifecycle and risk safety tests
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./.ci-test.db
+          STOCKOS_RATE_LIMIT_DEFAULT_PER_MINUTE: "100000"
+          STOCKOS_RATE_LIMIT_AUTH_PER_MINUTE: "100000"
+        run: |
+          uv run pytest -q \
+            tests/test_execution_reconciliation.py \
+            tests/test_durable_order_coordinator.py \
+            tests/test_order_lifecycle.py \
+            tests/test_risk_ledger.py \
+            tests/test_paper_broker.py

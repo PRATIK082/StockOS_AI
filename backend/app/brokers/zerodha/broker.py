@@ -55,8 +55,8 @@ class ZerodhaBroker(BrokerBase):
     async def quote(self, symbol: str) -> BrokerQuote:
         return BrokerQuote(symbol=symbol, exchange=symbol.split(":")[0] if ":" in symbol else "NSE", last_price=Decimal("0.00"), bid=Decimal("0.00"), ask=Decimal("0.00"), volume=0, open=Decimal("0.00"), high=Decimal("0.00"), low=Decimal("0.00"), close=Decimal("0.00"), timestamp=datetime.utcnow())
 
-    async def place_order(self, symbol: str, side: BrokerSide, product: ProductType, order_type: OrderType, quantity: Decimal, price: Optional[Decimal] = None, stop_loss: Optional[Decimal] = None, target: Optional[Decimal] = None) -> BrokerOrderResult:
-        return BrokerOrderResult(order_id="", status=BrokerOrderStatus.REJECTED, symbol=symbol, exchange=symbol.split(":")[0] if ":" in symbol else "NSE", product=product, order_type=order_type, quantity=quantity, price=price, stop_loss=stop_loss, target=target, error_message="Zerodha broker disabled. Set LIVE_ENABLED and configure credentials.")
+    async def place_order(self, symbol: str, side: BrokerSide, product: ProductType, order_type: OrderType, quantity: Decimal, price: Optional[Decimal] = None, stop_loss: Optional[Decimal] = None, target: Optional[Decimal] = None, client_order_id: Optional[str] = None) -> BrokerOrderResult:
+        return BrokerOrderResult(order_id="", status=BrokerOrderStatus.REJECTED, symbol=symbol, exchange=symbol.split(":")[0] if ":" in symbol else "NSE", product=product, order_type=order_type, quantity=quantity, price=price, stop_loss=stop_loss, target=target, error_message="Zerodha broker disabled. Set LIVE_ENABLED and configure credentials.", local_order_id=client_order_id)
 
     async def modify_order(self, order_id: str, quantity: Optional[Decimal] = None, price: Optional[Decimal] = None, stop_loss: Optional[Decimal] = None, target: Optional[Decimal] = None) -> BrokerOrderResult:
         return BrokerOrderResult(order_id=order_id, status=BrokerOrderStatus.REJECTED, symbol="", exchange="", product=ProductType.CNC, order_type=OrderType.MARKET, quantity=quantity or Decimal("0"), price=price, stop_loss=stop_loss, target=target, error_message="Zerodha broker disabled.")
@@ -66,6 +66,10 @@ class ZerodhaBroker(BrokerBase):
 
     async def orders(self, cursor: Optional[str] = None) -> BrokerOrders:
         return BrokerOrders(orders=[], has_more=False, next_cursor=None)
+
+    async def trades(self, cursor: Optional[str] = None):
+        from app.brokers.interface import BrokerTrades
+        return BrokerTrades(trades=[], has_more=False, next_cursor=None)
 
     async def positions(self) -> List[BrokerPosition]:
         return []

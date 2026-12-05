@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from uuid import uuid4
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -19,11 +20,11 @@ from app.db.models.order_lifecycle import OrderIntent, OrderLifecycleEvent
 TRANSITIONS = {
     "CREATED": {"RISK_RESERVED", "REJECTED"},
     "RISK_RESERVED": {"SUBMITTING", "REJECTED"},
-    "SUBMITTING": {"ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "REJECTED", "UNKNOWN"},
-    "UNKNOWN": {"ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED"},
-    "ACKNOWLEDGED": {"PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED", "REJECTED", "EXPIRED"},
-    "PARTIALLY_FILLED": {"PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED", "REJECTED", "EXPIRED"},
-    "CANCEL_PENDING": {"PARTIALLY_FILLED", "FILLED", "CANCELLED", "UNKNOWN"},
+    "SUBMITTING": {"ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "REJECTED", "CANCELLED", "EXPIRED", "UNKNOWN"},
+    "UNKNOWN": {"ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "EXPIRED"},
+    "ACKNOWLEDGED": {"PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED", "REJECTED", "EXPIRED", "UNKNOWN"},
+    "PARTIALLY_FILLED": {"PARTIALLY_FILLED", "FILLED", "CANCEL_PENDING", "CANCELLED", "REJECTED", "EXPIRED", "UNKNOWN"},
+    "CANCEL_PENDING": {"PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "EXPIRED", "UNKNOWN"},
     "FILLED": set(), "CANCELLED": set(), "REJECTED": set(), "EXPIRED": set(),
 }
 
@@ -84,11 +85,14 @@ class OrderLifecycleService:
             user_id=user_id, broker=request["broker"], account_ref=request["account_ref"],
             idempotency_key=idempotency_key, request_hash=digest, symbol=request["symbol"],
             side=side, quantity=qty, order_type=order_type, limit_price=price,
-            status="CREATED",
+            status="CREATED", client_order_id=uuid4().hex,
         )
         self.session.add(row)
         await self.session.flush()
-        await self._append_event(row, "created", "CREATED", None, {"request_hash": digest})
+        await self._append_event(
+            row, "created", "CREATED", None, "CREATED",
+            {"request_hash": digest},
+        )
         return row, False
 
     async def _append_event(self, row, event_key, event_type, from_status, to_status, payload=None):
